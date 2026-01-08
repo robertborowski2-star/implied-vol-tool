@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objs as go
 from io import BytesIO
+import traceback
+import os
 
 app = Flask(__name__)
 
@@ -37,6 +39,7 @@ def index():
     results = []
     chart_html = None
     data_date = None
+    error_message = None
     
     if request.method == 'POST':
         tickers_input = request.form.get('tickers', '')
@@ -65,12 +68,22 @@ def index():
         for ticker in tickers:
             try:
                 stock = yf.Ticker(ticker)
-                current_price = stock.history(period='1d')['Close'].iloc[-1]
+                hist_1d = stock.history(period='1d')
+                
+                # CHECK: Make sure we got data
+                if hist_1d.empty or len(hist_1d) == 0:
+                    print(f"WARNING: No data returned for {ticker}")
+                    error_message = f"Unable to fetch data for {ticker}. Please verify the ticker symbol."
+                    continue
+                
+                current_price = hist_1d['Close'].iloc[-1]
                 
                 # Calculate implied volatility
                 iv = calculate_implied_volatility(ticker)
                 
                 if iv is None:
+                    print(f"WARNING: Could not calculate IV for {ticker}")
+                    error_message = f"Insufficient historical data for {ticker}"
                     continue
                 
                 # Calculate sigma moves for the selected timeframe
@@ -94,11 +107,13 @@ def index():
                 results.append(result)
                 
             except Exception as e:
-                print(f"Error processing {ticker}: {e}")
+                error_details = traceback.format_exc()
+                print(f"ERROR processing {ticker}:\n{error_details}")
+                error_message = f"Error processing {ticker}: {str(e)}"
                 continue
         
         # Create candlestick chart
-        if tickers:
+        if tickers and results:  # Only create chart if we have results
             try:
                 # Determine period for chart based on timeframe
                 period_map = {
@@ -119,6 +134,10 @@ def index():
                 for ticker in tickers:
                     stock = yf.Ticker(ticker)
                     hist = stock.history(period=chart_period, interval=candle_interval)
+                    
+                    if hist.empty:
+                        print(f"WARNING: No chart data for {ticker}")
+                        continue
                     
                     if len(tickers) == 1:
                         # If only one ticker, show candlestick chart
@@ -149,36 +168,37 @@ def index():
                     stock = yf.Ticker(tickers[0])
                     hist = stock.history(period=chart_period, interval=candle_interval)
                     
-                    colors = ['#26a69a' if row['Close'] >= row['Open'] else '#ef5350' 
-                             for _, row in hist.iterrows()]
-                    
-                    fig.add_trace(go.Bar(
-                        x=hist.index,
-                        y=hist['Volume'],
-                        name='Volume',
-                        marker_color=colors,
-                        yaxis='y2',
-                        opacity=0.4
-                    ))
-                    
-                    # Updated layout with smaller volume bars
-                    fig.update_layout(
-                        title=chart_title,
-                        xaxis_title='Date',
-                        yaxis_title='Price (USD)',
-                        hovermode='x unified',
-                        template='plotly_dark',
-                        height=600,
-                        xaxis_rangeslider_visible=False,
-                        yaxis=dict(
-                            domain=[0.25, 1]  # Price chart takes 75% of height
-                        ),
-                        yaxis2=dict(
-                            title='Volume',
-                            domain=[0, 0.2],  # Volume takes only 20% at bottom
-                            showgrid=False
+                    if not hist.empty:
+                        colors = ['#26a69a' if row['Close'] >= row['Open'] else '#ef5350' 
+                                 for _, row in hist.iterrows()]
+                        
+                        fig.add_trace(go.Bar(
+                            x=hist.index,
+                            y=hist['Volume'],
+                            name='Volume',
+                            marker_color=colors,
+                            yaxis='y2',
+                            opacity=0.4
+                        ))
+                        
+                        # Updated layout with smaller volume bars
+                        fig.update_layout(
+                            title=chart_title,
+                            xaxis_title='Date',
+                            yaxis_title='Price (USD)',
+                            hovermode='x unified',
+                            template='plotly_dark',
+                            height=600,
+                            xaxis_rangeslider_visible=False,
+                            yaxis=dict(
+                                domain=[0.25, 1]  # Price chart takes 75% of height
+                            ),
+                            yaxis2=dict(
+                                title='Volume',
+                                domain=[0, 0.2],  # Volume takes only 20% at bottom
+                                showgrid=False
+                            )
                         )
-                    )
                 else:
                     fig.update_layout(
                         title=chart_title,
@@ -193,9 +213,11 @@ def index():
                 chart_html = fig.to_html(full_html=False, include_plotlyjs='cdn')
                 
             except Exception as e:
-                print(f"Error creating chart: {e}")
+                error_details = traceback.format_exc()
+                print(f"ERROR creating chart:\n{error_details}")
+                error_message = f"Error creating chart: {str(e)}"
     
-    return render_template('index.html', results=results, chart=chart_html, data_date=data_date)
+    return render_template('index.html', results=results, chart=chart_html, data_date=data_date, error=error_message)
 
 @app.route('/download_csv', methods=['POST'])
 def download_csv():
